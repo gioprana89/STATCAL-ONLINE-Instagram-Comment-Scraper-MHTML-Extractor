@@ -1,0 +1,23 @@
+STATCAL ONLINE - Instagram Comment Scraper & MHTML Extractor
+Sample validation report
+===============================================================
+
+Input file: Instagram.mhtml
+Source URL: https://www.instagram.com/p/DQOOOS3EfUF/?img_index=1
+Post shortcode: DQOOOS3EfUF
+Post owner: ppatk_indonesia
+Displayed post likes: 176
+Candidate cards detected: 16
+Caption cards excluded: 1
+Comments retained: 15
+Comments with displayed likes: 15
+Total displayed comment likes: 92
+Comments with displayed reply counts: 7
+Total displayed replies: 38
+Missing author usernames: 0
+Missing comment text: 0
+Missing dates: 0
+Generated comment IDs: 0
+
+Result: The uploaded Instagram MHTML file was parsed successfully.
+Important: only comments loaded before the page was saved are available in the MHTML file.
