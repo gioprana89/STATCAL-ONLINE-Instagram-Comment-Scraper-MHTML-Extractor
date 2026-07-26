@@ -15,7 +15,7 @@ import pandas as pd
 from bs4 import BeautifulSoup, Tag
 from dateutil.relativedelta import relativedelta
 
-PARSER_VERSION = "1.0.0"
+PARSER_VERSION = "1.1.0"
 
 COMMENT_COLUMNS = [
     "row_number",
@@ -209,6 +209,11 @@ def _find_author(card: Tag) -> Tuple[str, str]:
 
 
 def _find_comment_text(card: Tag) -> str:
+    """
+    Extract comment text from both the legacy Instagram comment DOM and the
+    newer class-obfuscated DOM saved by Chrome/Edge as MHTML.
+    """
+    # Legacy Instagram structure.
     body = card.select_one("div._a9zr")
     if body:
         direct_children = [child for child in body.children if isinstance(child, Tag)]
@@ -218,7 +223,6 @@ def _find_comment_text(card: Tag) -> str:
             classes = set(child.get("class") or [])
             if "xt0psk2" in classes:
                 return normalize_space(child.get_text(" ", strip=True))
-        # Fallback: use the first non-metadata child after the author heading.
         for child in direct_children:
             child_text = normalize_space(child.get_text(" ", strip=True))
             if child.name != "h3" and child_text and not re.fullmatch(
@@ -228,22 +232,75 @@ def _find_comment_text(card: Tag) -> str:
             ):
                 return child_text
 
-    # Broad fallback based on card tokens.
+    # Modern Instagram structure: author, time, text, then Like/Reply metadata.
     tokens = [normalize_space(token) for token in card.stripped_strings]
-    tokens = [t for t in tokens if t]
+    tokens = [token for token in tokens if token]
+    if not tokens:
+        return ""
+
     author, _ = _find_author(card)
+    time_tag = card.find("time")
+    time_text = normalize_space(time_tag.get_text(" ", strip=True)) if time_tag else ""
+
+    start_index = 0
+    if time_text:
+        for index, token in enumerate(tokens):
+            if token == time_text:
+                start_index = index + 1
+                break
+    elif author:
+        for index, token in enumerate(tokens):
+            lowered = token.lower()
+            if lowered == author.lower() or lowered.startswith(author.lower() + " "):
+                start_index = index + 1
+                break
+
+    metadata_patterns = [
+        r"\d[\d.,]*\s*[KMB]?\s+likes?",
+        r"Reply",
+        r"Like",
+        r"Unlike",
+        r"Comment Options",
+        r"See translation",
+        r"View\s+(?:all\s+)?\d*\s*repl(?:y|ies)",
+        r"View replies(?:\s*\([^)]+\))?",
+        r"Hide replies",
+        r"Edited",
+    ]
+
+    body_tokens: List[str] = []
+    for token in tokens[start_index:]:
+        lowered = token.lower()
+        if author and (lowered == author.lower() or lowered == f"{author.lower()} verified"):
+            continue
+        if token == time_text or token == "Verified":
+            continue
+        if any(re.fullmatch(pattern, token, re.I) for pattern in metadata_patterns):
+            break
+        body_tokens.append(token)
+
+    text = normalize_space(" ".join(body_tokens))
+    if text:
+        return text
+
     ignored = {
         author, "Verified", "Reply", "Comment Options", "Like", "Unlike",
         "View replies", "See translation",
     }
-    body_tokens: List[str] = []
+    body_tokens = []
+    after_time = not bool(time_text)
     for token in tokens:
         if token in ignored:
             continue
-        if re.fullmatch(r"\d+[smhdw]", token, re.I):
-            break
-        if re.fullmatch(r"\d[\d,.KMB]*\s+likes?", token, re.I):
+        if time_text and token == time_text:
+            after_time = True
             continue
+        if not after_time:
+            continue
+        if re.fullmatch(r"\d[\d,.KMB]*\s+likes?", token, re.I):
+            break
+        if re.fullmatch(r"View\s+(?:all\s+)?\d*\s*repl(?:y|ies)", token, re.I):
+            break
         body_tokens.append(token)
     return normalize_space(" ".join(body_tokens))
 
@@ -261,7 +318,42 @@ def _find_avatar(card: Tag, username: str) -> str:
     return ""
 
 
-def _unique_comment_cards(soup: BeautifulSoup) -> List[Tag]:
+def _time_anchored_comment_cards(soup: BeautifulSoup) -> List[Tag]:
+    """
+    Fallback for newer Instagram HTML where legacy selectors such as _a9zm
+    are absent. Each loaded caption/comment still contains a profile link and
+    a single <time> element.
+    """
+    result: List[Tag] = []
+    seen_nodes: set[int] = set()
+
+    for time_tag in soup.find_all("time"):
+        current: Optional[Tag] = time_tag
+        best: Optional[Tag] = None
+
+        for _ in range(18):
+            parent = current.parent if current else None
+            if not isinstance(parent, Tag):
+                break
+
+            time_count = len(parent.find_all("time"))
+            if time_count > 1:
+                break
+
+            username, _ = _find_author(parent)
+            if username and _find_comment_text(parent):
+                best = parent
+
+            current = parent
+
+        if best is not None and id(best) not in seen_nodes:
+            result.append(best)
+            seen_nodes.add(id(best))
+
+    return result
+
+
+def _unique_comment_cards(soup: BeautifulSoup) -> Tuple[List[Tag], str]:
     selectors = [
         "div._a9zm",
         "ul._a9ym > div",
@@ -270,20 +362,28 @@ def _unique_comment_cards(soup: BeautifulSoup) -> List[Tag]:
     ]
     result: List[Tag] = []
     seen_nodes: set[int] = set()
+
     for selector in selectors:
         for node in soup.select(selector):
-            if id(node) in seen_nodes:
-                continue
-            if not isinstance(node, Tag):
+            if id(node) in seen_nodes or not isinstance(node, Tag):
                 continue
             username, _ = _find_author(node)
             has_time = node.find("time") is not None
-            if username and has_time:
+            if username and has_time and _find_comment_text(node):
                 result.append(node)
                 seen_nodes.add(id(node))
-    # Prefer the specific Instagram comment selector when available.
+
     specific = [node for node in result if "_a9zm" in (node.get("class") or [])]
-    return specific or result
+    if specific:
+        return specific, "Legacy Instagram _a9zm comment cards"
+    if result:
+        return result, "Instagram list/dialog comment cards"
+
+    modern = _time_anchored_comment_cards(soup)
+    if modern:
+        return modern, "Modern Instagram time-anchored comment cards"
+
+    return [], "No supported Instagram comment-card structure detected"
 
 
 def parse_instagram_html(
@@ -300,7 +400,7 @@ def parse_instagram_html(
         source_url = canonical.get("href", "") if canonical else ""
 
     shortcode, post_type = _post_identity(source_url)
-    cards = _unique_comment_cards(soup)
+    cards, parser_strategy = _unique_comment_cards(soup)
 
     parsed_cards: List[Dict[str, Any]] = []
     for card_index, card in enumerate(cards):
@@ -322,7 +422,17 @@ def parse_instagram_html(
         like_display = like_match.group(0) if like_match else ""
         like_count = parse_human_count(like_match.group(1)) if like_match else 0
 
-        reply_match = re.search(r"View\s+(?:all\s+)?repl(?:y|ies)\s*\(?\s*(\d[\d.,]*\s*[KMB]?)\s*\)?", thread_text, re.I)
+        reply_match = re.search(
+            r"View\s+(?:all\s+)?(\d[\d.,]*\s*[KMB]?)\s+repl(?:y|ies)\b",
+            thread_text,
+            re.I,
+        )
+        if not reply_match:
+            reply_match = re.search(
+                r"View\s+(?:all\s+)?repl(?:y|ies)\s*\(?\s*(\d[\d.,]*\s*[KMB]?)\s*\)?",
+                thread_text,
+                re.I,
+            )
         if not reply_match:
             reply_match = re.search(r"View replies\s*\(([^)]+)\)", thread_text, re.I)
         reply_display = reply_match.group(0) if reply_match else ""
@@ -485,7 +595,7 @@ def parse_instagram_html(
         "Missing Comment Text": int(df["comment_text"].fillna("").eq("").sum()) if not df.empty else 0,
         "Missing Exact or Derived Date": int(df["published_at"].isna().sum()) if not df.empty else 0,
         "Generated Comment IDs": int(df["comment_id_is_generated"].fillna(False).sum()) if not df.empty else 0,
-        "Parser Strategy": "Instagram DOM comment cards with structured fallback",
+        "Parser Strategy": parser_strategy,
     }
     return df, metadata, diagnostics
 

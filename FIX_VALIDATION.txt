@@ -1,0 +1,48 @@
+STATCAL ONLINE - Instagram Comment Scraper & MHTML Extractor
+Parser fix validation
+
+Problem
+-------
+The earlier parser recognized Instagram's legacy comment-card classes, especially:
+- div._a9zm
+- ul._a9ym
+
+The newer MHTML snapshot no longer contains those classes. The comments are still
+present, but Instagram now stores them in class-obfuscated div elements anchored by:
+- an Instagram profile link,
+- one <time> element,
+- comment text,
+- Like/Reply metadata.
+
+Fix
+---
+Parser version 1.1.0 adds a modern time-anchored fallback while preserving the
+legacy parser. It also supports the newer reply label order such as:
+"View all 5 replies".
+
+Validation results
+------------------
+Instagram(1).mhtml
+- Parser strategy: Legacy Instagram _a9zm comment cards
+- Candidate cards: 16
+- Caption excluded: 1
+- Comments retained: 15
+- Missing authors: 0
+- Missing comment text: 0
+- Comments displaying replies: 7
+- Displayed reply total: 38
+
+Instagram new new.mhtml
+- Parser strategy: Modern Instagram time-anchored comment cards
+- Candidate cards: 61
+- Caption excluded: 1
+- Comments retained: 60
+- Missing authors: 0
+- Missing comment text: 0
+- Comments displaying replies: 17
+- Displayed reply total: 72
+
+Important
+---------
+Only comments loaded in the browser before saving are included in an MHTML file.
+Open additional replies before saving when reply text is required.

@@ -27,3 +27,8 @@ IMPORTANT
 - The file contains only comments that were loaded before saving.
 - Live URL scraping is best effort and can be blocked by login, CAPTCHA, rate limits, or page changes.
 - Use the tool in accordance with Instagram's terms, applicable law, privacy requirements, and research ethics.
+
+PARSER UPDATE 1.1.0
+-------------------
+This package supports both legacy Instagram _a9zm comment cards and the newer
+class-obfuscated, time-anchored Instagram MHTML structure.
